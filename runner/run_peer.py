@@ -40,7 +40,6 @@ needs a subject and reports the frame vectors apart while it waits for one.
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import json
 import os
 import pathlib
@@ -51,6 +50,7 @@ from dataclasses import dataclass
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
+import corpus  # noqa: E402  (the path insert above makes it importable)
 import sealed  # noqa: E402  (the path insert above makes it importable)
 import subject  # noqa: E402
 from sealed import Envelope, Fixture, SealedError, Verdict  # noqa: E402
@@ -129,32 +129,11 @@ def peer_dir() -> pathlib.Path:
 
 
 def load_vectors() -> list[dict]:
-    vectors = []
-    for path in sorted(peer_dir().glob("*.json")):
-        try:
-            vector = json.loads(path.read_text())
-        except json.JSONDecodeError as error:
-            raise CorpusError(f"{path.name} is not JSON: {error}") from error
-        vector["_file"] = path.name
-        vectors.append(vector)
-    return sorted(vectors, key=lambda vector: vector.get("id", ""))
+    return corpus.load_vectors(peer_dir(), CorpusError)
 
 
 def load_validate_module():
-    spec = importlib.util.spec_from_file_location(
-        "selvage_schema_validate", SCHEMA_DIR / "validate.py"
-    )
-    module = importlib.util.module_from_spec(spec)
-    try:
-        spec.loader.exec_module(module)
-    except ImportError as error:
-        print(
-            f"schema/validate.py needs jsonschema and referencing: {error}\n"
-            "install them with `pip install jsonschema referencing`.",
-            file=sys.stderr,
-        )
-        raise SystemExit(2) from error
-    return module
+    return corpus.load_validate_module(SCHEMA_DIR)
 
 
 def check_corpus_size(vectors: list[dict], expected: int) -> None:
@@ -164,11 +143,7 @@ def check_corpus_size(vectors: list[dict], expected: int) -> None:
     vector replays green on less. `expected` is `schema/validate.py`'s
     `EXPECTED_PEER_VECTORS` — the count has one home.
     """
-    if len(vectors) != expected:
-        raise CorpusError(
-            f"the directory holds {len(vectors)} peer vectors, and this suite pins "
-            f"{expected}: adding or removing one is a deliberate edit"
-        )
+    corpus.check_corpus_size(vectors, expected, CorpusError, "peer vectors", "one")
 
 
 def check_vector(vector: dict) -> None:
