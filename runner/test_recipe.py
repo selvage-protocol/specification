@@ -210,6 +210,16 @@ class TestRecipeDerivation(unittest.TestCase):
 
 
 class TestEnvelopeBytes(unittest.TestCase):
+    def test_a_counter_needs_a_varint_and_a_negative_one_is_refused(self) -> None:
+        self.assertEqual(sealed.varuint(0), b"\x00")
+        self.assertEqual(sealed.varuint(127), b"\x7f")
+        self.assertEqual(sealed.varuint(128), b"\x80\x01")
+        self.assertEqual(sealed.read_varuint(b"\x80\x01", 0), (128, 2))
+        with self.assertRaises(sealed.SealedError):
+            sealed.varuint(-1)
+        with self.assertRaises(sealed.SealedError):
+            sealed.read_varuint(b"\x80", 0)
+
     """The layout `CANONICAL.md` §6.1 fixes, read back from the bytes."""
 
     def setUp(self) -> None:

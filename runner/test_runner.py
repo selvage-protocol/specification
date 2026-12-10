@@ -31,6 +31,7 @@ import io
 import json
 import pathlib
 import sys
+import tempfile
 import time
 import unittest
 from dataclasses import dataclass
@@ -50,8 +51,10 @@ from run_vectors import (  # noqa: E402
     Session,
     check_frame_spec,
     check_text,
+    describe_failure,
     describe_unread,
     expected_bytes,
+    failure_message,
     matches,
     matches_unordered,
     pending_reads,
@@ -430,6 +433,22 @@ class TestReplayVerdict(unittest.TestCase):
 
 
 class TestMethodsSchemaUnavailable(unittest.TestCase):
+    def test_a_methods_json_without_the_enum_is_a_failure(self) -> None:
+        module = self.fresh_validate()
+        with tempfile.TemporaryDirectory() as tmp:
+            pathlib.Path(tmp, "methods.json").write_text('{"$defs":{}}')
+            with mock.patch.object(module, "SCHEMA_DIR", pathlib.Path(tmp)):
+                self.assertIsNone(module.load_methods_schema())
+        self.assertEqual(len(module.FAILURES), 1)
+
+    def test_a_missing_methods_json_is_a_failure(self) -> None:
+        module = self.fresh_validate()
+        with mock.patch.object(
+            module, "SCHEMA_DIR", pathlib.Path("/nonexistent-dir")
+        ):
+            self.assertIsNone(module.load_methods_schema())
+        self.assertEqual(len(module.FAILURES), 1)
+
     """An unreadable methods.json fails the run instead of crashing it.
 
     The method names are read at import, so a missing file, invalid JSON or a
@@ -477,6 +496,42 @@ class ScriptedSocket:
 
 
 class TestDesynchronisedQueue(unittest.IsolatedAsyncioTestCase):
+    async def test_a_genuine_mismatch_still_reports_the_mismatch(self) -> None:
+        peer = Peer("guest", ScriptedSocket([]))
+        peer.frames = 5
+        session = Session(peers={"guest": peer})
+        expected = canonical(
+            {
+                "event": "doc.opened",
+                "params": {"documents": ["late.txt"], "path": "late.txt"},
+                "v": "selvage/2",
+            }
+        )
+        actual = canonical(
+            {
+                "event": "peer.joined",
+                "params": {"peer": {"display_name": "Cyd", "role": "guest"}},
+                "v": "selvage/2",
+            }
+        )
+        with self.assertRaises(Mismatch) as caught:
+            check_text(actual, expected, Bindings())
+        report = describe_failure(
+            session, 28, 26, {"op": "expect", "conn": "guest"}, 4, caught.exception
+        )
+        self.assertIn("step 26 of 28 `expect` on `guest`", report)
+        self.assertIn("reading frame 5 (4 read before it)", report)
+        self.assertIn("frame does not match", report)
+        self.assertIn("peer.joined", report)
+
+    async def test_a_mismatch_with_nothing_left_is_not_padded(self) -> None:
+        session = self.session_with(guest=[])
+        held = await session.drain()
+        report = describe_failure(
+            session, 3, 1, {"op": "expect", "conn": "guest"}, 0, Mismatch("x")
+        )
+        self.assertEqual(failure_message(report, unread_frames(held, {})), report)
+
     """What a failure has to be read against: how far the connection has got.
 
     An `expect` reads the next frame, so a transcript that omits an expectation leaves its
@@ -624,7 +679,7 @@ VECTOR_STEP_MEMBERS = frozenset({"apply"})
 
 
 class TestUsablePath(unittest.TestCase):
-    """`sealed.usable_path`'s two rules and the encoding failure a lone surrogate makes."""
+    """The encoding failure a lone surrogate makes `sealed.usable_path` raise."""
 
 
     def test_a_lone_surrogate_is_unusable_rather_than_raising(self) -> None:
@@ -636,8 +691,8 @@ class TestMutationCensus(unittest.TestCase):
     """The census on a corpus built here, so its verdicts are known.
 
     `run_peer.py --mutation-census` is the meta-test the corpus is held to, and a meta-test that
-    only ever runs green is not one. These cases drive it over two vectors: one that catches the
-    mutation it declares and one that declares a mutation that does nothing to it.
+    only ever runs green is not one, so these cases drive it over a vector that stays green under
+    its mutation and one that fails without it: the two ways the census itself goes red.
     """
 
     def census(self, vectors: list[dict]) -> tuple[list[str], int]:
