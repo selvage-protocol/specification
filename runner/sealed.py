@@ -857,6 +857,11 @@ class Reader:
         # §13.10): `issued` is an order between two states, so with nothing applied there
         # is nothing to compare it against, and obeying it here would let a relay move
         # the issued mark with one frame and lock out the state below it. No mark moves.
+        # The closing's own `issued` is never read here, and step 9 below is not reached for
+        # an ignored closing: a first-frame closing carrying `issued` 0 is therefore ignored,
+        # where step 9's table reads a closing at the mark as refused. No conforming host
+        # writes that frame (its first closing is above its first state), so the divergence is
+        # deliberate and recorded here rather than a future fix.
         if (
             kind == 2
             and isinstance(payload, dict)

@@ -104,6 +104,10 @@ DATA_FILES = frozenset({"limits.json"})
 LIMITS_DISPLAY_NAME = "display_name_length"
 LIMITS_CLOSE_MIN = "close_code_min"
 LIMITS_CLOSE_MAX = "close_code_max"
+LIMITS_NESTING_DEPTH = "nesting_depth"
+#: The nesting bound `check_canonical` enforces, cross-checked against `limits.json` in
+#: `check_limits` so the two copies cannot drift apart silently.
+NESTING_DEPTH = 127
 # The bounds `limits.json` publishes, by name. The file is a registry an implementation reads, so a
 # deleted bound has to be a deliberate edit: without this a smaller file still parses, still names
 # units and sections, and still passes. Update it in the same commit that adds or removes a bound.
@@ -669,8 +673,8 @@ def check_canonical(text: str, where: str, label: str) -> None:
             depth = max(depth, level)
             children = value.values() if isinstance(value, dict) else value
             stack.extend((child, level + 1) for child in children)
-    if depth > 127:
-        fail(where, f"{label}: nested {depth} deep, past CANONICAL.md §2.9's 127")
+    if depth > NESTING_DEPTH:
+        fail(where, f"{label}: nested {depth} deep, past CANONICAL.md §2.9's {NESTING_DEPTH}")
     canonical = json.dumps(
         frame, sort_keys=True, separators=(",", ":"), ensure_ascii=False
     )
@@ -885,11 +889,8 @@ def check_vector(reg: Registry, document: object, name: str) -> tuple[int, list[
             check_canonical(step["text"], at, "expectBody")
         elif op == "expectClose":
             candidate = step.get("code")
-            # The protocol's own 4xxx vocabulary, and the transport close `PROTOCOL.md`
-            # §2.1 names at a capacity bound (1013, try again later): a vector may assert
-            # either, because both are closes a peer receives.
-            if candidate not in CLOSE_CODES and candidate != 1013:
-                fail(at, f"close code {candidate!r} is not one of {CLOSE_CODES} or 1013")
+            if candidate not in CLOSE_CODES:
+                fail(at, f"close code {candidate!r} is not one of {CLOSE_CODES}")
         elif op in {"expectBinary", "sendBinary"}:
             if op == "sendBinary" and "hex" not in step:
                 # A send is bytes the runner must transmit, and a `frame` description
@@ -1087,6 +1088,17 @@ def check_limits() -> int:
             f"common.json's display-name `maxLength` is {max_length}",
         )
 
+    if LIMITS_NESTING_DEPTH not in by_name:
+        fail(
+            "limits.json",
+            f"no {LIMITS_NESTING_DEPTH!r} entry for the nesting bound check_canonical enforces",
+        )
+    elif by_name[LIMITS_NESTING_DEPTH].get("value") != NESTING_DEPTH:
+        fail(
+            "limits.json",
+            f"{LIMITS_NESTING_DEPTH} is {by_name[LIMITS_NESTING_DEPTH].get('value')} and "
+            f"check_canonical enforces {NESTING_DEPTH}",
+        )
     errors = load_schema_document("errors.json")
     enum = None
     if errors is not None:
@@ -1128,7 +1140,7 @@ def check_limits() -> int:
                 entry.split(":", 1)[1]
                 for entries in EXPECTED_CODES.values()
                 for entry in entries
-                if ":" in entry and not entry.startswith(("close:", "x."))
+                if ":" in entry and not entry.startswith("close:")
                 and not entry.split(":", 1)[1].startswith("x.")
             }
             if set(defined) != asserted | never_sent:
