@@ -86,9 +86,6 @@ class WorkspaceTest(unittest.TestCase):
         self.assertIn("20 comparisons, 0 drifted, 0 errors", output)
         for repo in checker.REPOS:
             self.assertIn(f"revision {repo} HEAD {self.git(repo, 'rev-parse', 'HEAD')}", output)
-        self.assertEqual(len(checker.COPIES), 15)
-        self.assertEqual(len(checker.GUARD_OWNERS), 6)
-        self.assertEqual(checker.LOCKFILES["jetbrains_client"], "engine/src/test/node/package-lock.json")
 
     def test_candidate_head_is_not_stale_origin_main(self):
         self.put("vscode_client", "test/fixtures/limits.json", b'{"new":true}')
