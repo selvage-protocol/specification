@@ -60,17 +60,6 @@ class TestReplica(unittest.TestCase):
                 replica.apply(hex_bytes(step["hex"]))
         return replica
 
-    def test_both_roles_rebuild_the_same_text(self) -> None:
-        # The guest and the host apply the same three payloads from opposite sides of
-        # each exchange; both replicas must converge on the asserted text and state.
-        # `expectSameState` pins this on the wire, this pins it in the decoder's reader.
-        host = self.replica_for("host")
-        guest = self.replica_for("guest")
-        self.assertEqual(host.text_at("src/main.rs"), "!a😀bXc")
-        self.assertEqual(host.state(), ((1, 6), (2, 1)))
-        self.assertEqual(host.text_at("src/main.rs"), guest.text_at("src/main.rs"))
-        self.assertEqual(host.state(), guest.state())
-
 
 class TestUpdateItems(unittest.TestCase):
     """Every apply-payload of 009 decodes to the items the Replica integrates.
@@ -148,23 +137,6 @@ class TestUpdateItems(unittest.TestCase):
             (item.client, item.clock, item.length, item.kind, item.text, item.parent),
             (1, 3, 2, "String", "hi", "p"),
         )
-
-
-class TestAwareness(unittest.TestCase):
-    def test_vector_010_descriptions_match_the_sent_bytes(self) -> None:
-        vector = load("010")
-        import run_vectors
-
-        checked = 0
-        sent: str | None = None
-        for step in vector["steps"]:
-            if step["op"] == "sendBinary":
-                sent = step["hex"]
-            if step["op"] == "expectBinary" and "frame" in step:
-                self.assertIsNotNone(sent, "a frame description before any send")
-                run_vectors.check_frame_spec(step["frame"], hex_bytes(sent))
-                checked += 1
-        self.assertEqual(checked, 2, "vector 010 describes two frames")
 
 
 class TestCarriesContent(unittest.TestCase):

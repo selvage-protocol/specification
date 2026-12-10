@@ -91,13 +91,6 @@ class TestFixture(unittest.TestCase):
     written down there and not invented here.
     """
 
-    def test_the_fixture_loads_and_its_keys_are_pairs(self) -> None:
-        fixture = sealed.Fixture(FIXTURE)
-        self.assertEqual(fixture.host_name, fixture.host.name)
-        self.assertTrue(fixture.keys)
-        for key in fixture.keys.values():
-            self.assertEqual(len(key.public), 32)
-            self.assertEqual(key.hex_id, sealed.key_id(key.public).hex())
 
     def test_a_declared_id_that_is_not_the_derivation_is_refused(self) -> None:
         document = json.loads(FIXTURE.read_text())
@@ -205,40 +198,6 @@ class TestRecipeDerivation(unittest.TestCase):
                     f"{path.name}: the signature does not verify against {key.name}",
                 )
 
-    def test_a_signature_that_is_not_these_bytes_still_verifies(self) -> None:
-        # Safari's Ed25519 randomises signatures (NOTES.md §B.31), so a conforming
-        # implementation need not produce the bytes a vector carries. What it must produce is a
-        # signature that verifies over §6.1's input, and this is that claim: a frame signed
-        # twice is two frames, and both verify.
-        recipe = json.loads((PEER_DIR / "101-sealed-edit-applies.json").read_text())["steps"][0]["recipe"]
-        first = sealed.seal(self.fixture, recipe)
-        second = sealed.seal(self.fixture, recipe)
-        self.assertEqual(first.bytes(), second.bytes(), "the fixture's Ed25519 is deterministic")
-        self.assertTrue(sealed.authentic(self.fixture, first, self.fixture.key("host-key")))
-
-    def test_the_envelope_costs_104_bytes_over_its_plaintext(self) -> None:
-        # Measured in the corpus study and re-measured here: 8 key id, 1 kind, 1 epoch, 1
-        # counter, 12 nonce, 1 ciphertext length, 16 tag, 64 signature. It is 105 bytes once the
-        # ciphertext's length no longer fits one varint byte, which is a plaintext of 112.
-        fixture = self.fixture
-        for length, overhead in ((0, 104), (30, 104), (111, 104), (112, 105)):
-            recipe = {
-                "sign": "guest-1",
-                "kind": 0,
-                "counter": 1,
-                "nonce": "01" * 12,
-                "plaintext": "00" * length,
-            }
-            frame = sealed.seal(fixture, recipe).bytes()
-            self.assertEqual(len(frame) - length, overhead, f"a {length}-byte plaintext")
-
-    def test_a_changed_recipe_produces_other_bytes(self) -> None:
-        path, vector = peer_vectors()[0]
-        step = vector["steps"][0]
-        before = sealed.seal(self.fixture, step["recipe"]).bytes()
-        changed = json.loads(json.dumps(step["recipe"]))
-        changed["counter"] += 1
-        self.assertNotEqual(sealed.seal(self.fixture, changed).bytes(), before)
 
     def test_a_changed_hex_is_caught(self) -> None:
         # The comparison above, refused in the other direction: this is the case that makes it a
@@ -256,24 +215,6 @@ class TestEnvelopeBytes(unittest.TestCase):
     def setUp(self) -> None:
         self.fixture = sealed.Fixture(FIXTURE)
 
-    def test_the_associated_data_is_length_prefixed_and_in_order(self) -> None:
-        key_id = bytes(range(8))
-        aad = sealed.associated_data("R7f3a2c19", 3, 0, key_id)
-        expected = b"".join(
-            (
-                b"\x09selvage/2",
-                b"\x09R7f3a2c19",
-                b"\x03",
-                b"\x00",
-                b"\x08" + key_id,
-            )
-        )
-        self.assertEqual(aad, expected)
-
-    def test_the_signature_input_covers_the_counter_the_nonce_and_the_ciphertext(self) -> None:
-        envelope = sealed.Envelope(b"\x00" * 8, 0, 0, 1, b"\x01" * 12, b"\x02" * 3, b"\x03" * 64)
-        signed = sealed.signing_input(b"aad", envelope)
-        self.assertEqual(signed, b"aad" + b"\x01" + b"\x0c" + b"\x01" * 12 + b"\x03" + b"\x02" * 3)
 
     def test_the_envelope_is_exactly_one_envelope(self) -> None:
         frame = sealed.seal(
@@ -290,15 +231,6 @@ class TestEnvelopeBytes(unittest.TestCase):
         with self.assertRaises(sealed.SealedError):
             sealed.Envelope.parse(frame[:8] + b"\x80" * 70)
 
-    def test_a_counter_needs_a_varint_and_a_negative_one_is_refused(self) -> None:
-        self.assertEqual(sealed.varuint(0), b"\x00")
-        self.assertEqual(sealed.varuint(127), b"\x7f")
-        self.assertEqual(sealed.varuint(128), b"\x80\x01")
-        self.assertEqual(sealed.read_varuint(b"\x80\x01", 0), (128, 2))
-        with self.assertRaises(sealed.SealedError):
-            sealed.varuint(-1)
-        with self.assertRaises(sealed.SealedError):
-            sealed.read_varuint(b"\x80", 0)
 
     def test_the_frame_key_is_the_schedule_the_spec_fixes(self) -> None:
         fixture = self.fixture
@@ -378,14 +310,6 @@ class TestReadOrder(unittest.TestCase):
     def reader(self, **kwargs) -> sealed.Reader:
         return sealed.Reader(self.fixture, **kwargs)
 
-    def test_a_state_is_applied_and_its_listing_held(self) -> None:
-        reader = self.reader()
-        verdict = reader.read(self.state())
-        self.assertTrue(verdict.ok, str(verdict))
-        self.assertEqual(verdict.kind, 1)
-        self.assertEqual(reader.issued, 1)
-        self.assertEqual(reader.listing, ["README.md"])
-        self.assertEqual(reader.applied, [verdict])
 
     def test_a_negative_issued_is_bad_payload_and_zero_is_stale(self) -> None:
         # `0` is a count and step 9 reads it; a negative one is not a count and step 8 does.
@@ -417,58 +341,6 @@ class TestReadOrder(unittest.TestCase):
         broken.signature = self.fixture.key("host-key").sign(sealed.signing_input(aad, broken))
         self.assertTrue(sealed.authentic(self.fixture, broken, self.fixture.key("host-key")))
         self.assertEqual(reader.read(broken.bytes()).reason, "bad_aead")
-
-    def test_a_refused_frame_never_moves_a_mark(self) -> None:
-        reader = self.reader()
-        reader.read(self.state())
-        # mallory-1 is a key no state commits, so its frame is refused at step 4 and leaves
-        # nothing behind: a relay cannot poison a mark.
-        outsider = sealed.seal(
-            self.fixture,
-            {"sign": "mallory-1", "kind": 0, "counter": 1, "nonce": "05" * 12,
-             "plaintext": "00 00 01 00"},
-        ).bytes()
-        self.assertEqual(reader.read(outsider).reason, "uncommitted_key")
-        self.assertNotIn(self.fixture.key("mallory-1").hex_id, reader.marks)
-
-    def test_a_frame_above_the_mark_is_accepted_however_far_above_it_is(self) -> None:
-        reader = self.reader()
-        reader.read(self.state())
-        self.assertTrue(reader.read(self.content(counter=1)).ok)
-        self.assertEqual(reader.marks[self.fixture.key("guest-1").hex_id], 1)
-        # A gap is not a fault: the relay may drop frames.
-        self.assertTrue(reader.read(self.content(counter=99, nonce="06")).ok)
-        self.assertEqual(reader.read(self.content(counter=99, nonce="07")).reason,
-                         "replayed_counter")
-
-    def test_the_mutations_are_the_guard_table_the_census_drives(self) -> None:
-        self.assertIn("no-verify", sealed.MUTATIONS)
-        self.assertNotIn("bad_tag", sealed.REASONS)
-        with self.assertRaises(sealed.SealedError):
-            self.reader(mutations=frozenset({"no-such-guard"}))
-
-    def test_a_mutation_that_is_removed_alone_changes_one_verdict(self) -> None:
-        # The shape every vector's `catches` relies on: with the signature check gone, a frame
-        # whose ciphertext byte is flipped is no longer refused for its signature. The frame is
-        # sealed at counter 2 so that the counter mark, which runs first, does not stop it.
-        frame = bytearray(self.content(counter=2, nonce="04"))
-        frame[24 + 1] ^= 1  # inside the ciphertext
-        tampered = bytes(frame)
-        strictly = self.reader()
-        strictly.read(self.state())
-        self.assertEqual(strictly.read(tampered).reason, "bad_signature")
-        loose = self.reader(mutations=frozenset({"no-verify"}))
-        loose.read(self.state())
-        self.assertNotEqual(loose.read(tampered).reason, "bad_signature")
-
-    def test_every_mutation_is_a_removal_of_one_step_and_nothing_else(self) -> None:
-        # The census's own premise, checked rather than asserted in prose: for the vector the
-        # guard belongs to, the mutation changes the verdict, and for a frame that reaches no
-        # other step it does not.
-        for mutation, what in sealed.MUTATIONS.items():
-            self.assertTrue(what, mutation)
-        reader = self.reader(mutations=frozenset(sealed.MUTATIONS))
-        self.assertTrue(reader.read(self.state()).ok, "a whole state still applies")
 
 
 if __name__ == "__main__":

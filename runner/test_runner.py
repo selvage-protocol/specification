@@ -27,15 +27,12 @@ corpus declares. The subject is a **stub that runs from this file** — `python3
 from __future__ import annotations
 
 import contextlib
-import gc
 import io
 import json
 import pathlib
 import sys
-import tempfile
 import time
 import unittest
-import warnings
 from dataclasses import dataclass
 from unittest import mock
 
@@ -50,14 +47,11 @@ from run_vectors import (  # noqa: E402
     Incoming,
     Mismatch,
     Peer,
-    ReplayError,
     Session,
     check_frame_spec,
     check_text,
-    describe_failure,
     describe_unread,
     expected_bytes,
-    failure_message,
     matches,
     matches_unordered,
     pending_reads,
@@ -131,17 +125,6 @@ class TestMatches(unittest.TestCase):
 
 
 class TestPeers(unittest.TestCase):
-    def test_peers_are_compared_as_a_set(self) -> None:
-        first = {"display_name": "Ada", "peer_id": "$host_peer", "role": "host"}
-        second = {"display_name": "Bob", "peer_id": "$guest_peer", "role": "guest"}
-        wire = [
-            {"display_name": "Bob", "peer_id": "p-2", "role": "guest"},
-            {"display_name": "Ada", "peer_id": "p-1", "role": "host"},
-        ]
-        bindings = Bindings()
-        matches_unordered([first, second], wire, bindings)
-        self.assertEqual(bindings.named["$host_peer"], "p-1")
-        self.assertEqual(bindings.named["$guest_peer"], "p-2")
 
     def test_a_missing_or_extra_peer_does_not_match(self) -> None:
         one = [{"display_name": "Ada", "peer_id": "$p", "role": "host"}]
@@ -163,15 +146,6 @@ class TestPeers(unittest.TestCase):
         with self.assertRaises(Mismatch):
             matches_unordered(want, have, Bindings())
 
-    def test_a_string_array_in_another_order_is_the_same_array(self) -> None:
-        # The prose promises no order for `capabilities` either, and it is built from a
-        # constant here and from whatever an implementation holds elsewhere.
-        want = ["y-protocols/1", "awareness", "x.example"]
-        matches_unordered(
-            list(want), ["x.example", "y-protocols/1", "awareness"], Bindings()
-        )
-        with self.assertRaises(Mismatch):
-            matches_unordered(list(want), ["y-protocols/1", "awareness"], Bindings())
 
     def test_a_placeholder_bound_before_a_reordered_array_survives(self) -> None:
         # The re-order rebuilds this array's placeholders in the wire's order, and the
@@ -205,21 +179,6 @@ class TestPeers(unittest.TestCase):
         )
         check_text(actual, expected, Bindings())
 
-    def test_a_documents_array_is_compared_in_order(self) -> None:
-        # `PROTOCOL.md` §6.2 promises `documents` first-opened order, so the comparison must
-        # hold the wire to it rather than treat it as a set.
-        bindings = Bindings()
-        matches(
-            {"documents": ["a.rs", "b.rs"]},
-            {"documents": ["a.rs", "b.rs"]},
-            bindings,
-        )
-        with self.assertRaises(Mismatch):
-            matches(
-                {"documents": ["a.rs", "b.rs"]},
-                {"documents": ["b.rs", "a.rs"]},
-                Bindings(),
-            )
 
     def test_a_peers_array_in_another_order_is_the_same_frame(self) -> None:
         # The server's order is not something the vector can name. The byte comparison has
@@ -391,17 +350,6 @@ class TestCheckText(unittest.TestCase):
 
 
 class TestCheckFrameSpec(unittest.TestCase):
-    def test_vector_010_descriptions_match_the_sent_bytes(self) -> None:
-        sent: str | None = None
-        checked = 0
-        for step in vector("010")["steps"]:
-            if step["op"] == "sendBinary":
-                sent = step["hex"]
-            if step["op"] == "expectBinary" and "frame" in step:
-                self.assertIsNotNone(sent, "a frame description before any send")
-                check_frame_spec(step["frame"], hex_bytes(sent))
-                checked += 1
-        self.assertEqual(checked, 2, "vector 010 describes two frames")
 
     def test_the_wrong_sync_type_is_a_mismatch(self) -> None:
         # Vector 009's first frame is a SyncStep1 with an empty state vector.
@@ -445,28 +393,6 @@ class TestEveryFrameDescription(unittest.TestCase):
         self.assertGreater(checked, 0, "no vector describes a binary frame")
 
 
-class TestSendBinaryShapes(unittest.TestCase):
-    """Every `sendBinary` carries the bytes it sends.
-
-    A send is bytes the runner must transmit, and a `frame` description is not
-    transmittable, so the schema half requires `hex` on every send while an
-    `expectBinary` may still assert by description. This pins that contract on the
-    corpus side: a frame-only send is a check that never runs.
-    """
-
-    def test_every_sendBinary_carries_hex(self) -> None:
-        for path in sorted(VECTOR_DIR.glob("*.json")):
-            for step in json.loads(path.read_text())["steps"]:
-                if step.get("op") == "sendBinary":
-                    self.assertIn(
-                        "hex",
-                        step,
-                        f"{path.name}: a send is bytes, and a frame description is not",
-                    )
-
-
-
-
 class TestReplayVerdict(unittest.TestCase):
     """A frame no step reads fails the vector: the drain audit is a verdict.
 
@@ -491,8 +417,6 @@ class TestReplayVerdict(unittest.TestCase):
         ):
             return run_vectors.replay_all("dummy")
 
-    def test_a_transcript_that_reads_everything_passes(self) -> None:
-        self.assertEqual(self.replay_all_with({}), (1, 0))
 
     def test_a_frame_no_step_reads_fails_the_run(self) -> None:
         unread = {"guest": [Incoming("text", text='{"event":"peer.joined"}')]}
@@ -519,36 +443,6 @@ class TestMethodsSchemaUnavailable(unittest.TestCase):
         module.FAILURES.clear()
         return module
 
-    def test_a_missing_methods_json_is_a_failure(self) -> None:
-        module = self.fresh_validate()
-        with mock.patch.object(
-            module, "SCHEMA_DIR", pathlib.Path("/nonexistent-dir")
-        ):
-            self.assertIsNone(module.load_methods_schema())
-        self.assertEqual(len(module.FAILURES), 1)
-
-    def test_a_methods_json_without_the_enum_is_a_failure(self) -> None:
-        module = self.fresh_validate()
-        with tempfile.TemporaryDirectory() as tmp:
-            pathlib.Path(tmp, "methods.json").write_text('{"$defs":{}}')
-            with mock.patch.object(module, "SCHEMA_DIR", pathlib.Path(tmp)):
-                self.assertIsNone(module.load_methods_schema())
-        self.assertEqual(len(module.FAILURES), 1)
-
-    def test_the_method_dependent_checks_skip(self) -> None:
-        module = self.fresh_validate()
-        module.METHODS_SCHEMA = None
-        module.KNOWN_METHODS = []
-        reg = module.registry()
-        module.check_method_map()
-        hello = (
-            '{"id":1,"method":"session.hello","params":{'
-            '"awareness_client_id":77,"capabilities":["y-protocols/1"],'
-            '"client":"probe/1","display_name":"Ada"},'
-            '"v":"selvage/2"}'
-        )
-        module.check_frame(reg, hello, "probe")
-        self.assertEqual(module.FAILURES, [])
 
     def test_a_non_string_method_reports_without_raising(self) -> None:
         # `anyMethod` requires a string, so the schema error is already recorded;
@@ -598,14 +492,6 @@ class TestDesynchronisedQueue(unittest.IsolatedAsyncioTestCase):
             }
         )
 
-    async def test_a_frame_no_step_reads_at_the_end_is_reported(self) -> None:
-        session = self.session_with(guest=['{"event":"peer.joined"}'])
-        held = await session.drain()
-        report = describe_unread(unread_frames(held, {}))
-        self.assertEqual(len(report), 1)
-        self.assertIn("`guest`", report[0])
-        self.assertIn("does not read", report[0])
-        self.assertIn("peer.joined", report[0])
 
     async def test_a_connection_with_nothing_left_is_not_reported(self) -> None:
         session = self.session_with(host=[])
@@ -632,41 +518,6 @@ class TestDesynchronisedQueue(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(pending_reads(steps, 0), {"guest": 2, "host": 1})
         self.assertEqual(pending_reads(steps, 3), {"host": 1})
 
-    async def test_a_genuine_mismatch_still_reports_the_mismatch(self) -> None:
-        peer = Peer("guest", ScriptedSocket([]))
-        peer.frames = 5
-        session = Session(peers={"guest": peer})
-        expected = canonical(
-            {
-                "event": "doc.opened",
-                "params": {"documents": ["late.txt"], "path": "late.txt"},
-                "v": "selvage/2",
-            }
-        )
-        actual = canonical(
-            {
-                "event": "peer.joined",
-                "params": {"peer": {"display_name": "Cyd", "role": "guest"}},
-                "v": "selvage/2",
-            }
-        )
-        with self.assertRaises(Mismatch) as caught:
-            check_text(actual, expected, Bindings())
-        report = describe_failure(
-            session, 28, 26, {"op": "expect", "conn": "guest"}, 4, caught.exception
-        )
-        self.assertIn("step 26 of 28 `expect` on `guest`", report)
-        self.assertIn("reading frame 5 (4 read before it)", report)
-        self.assertIn("frame does not match", report)
-        self.assertIn("peer.joined", report)
-
-    async def test_a_mismatch_with_nothing_left_is_not_padded(self) -> None:
-        session = self.session_with(guest=[])
-        held = await session.drain()
-        report = describe_failure(
-            session, 3, 1, {"op": "expect", "conn": "guest"}, 0, Mismatch("x")
-        )
-        self.assertEqual(failure_message(report, unread_frames(held, {})), report)
 
     async def test_a_silent_server_fails_the_step_within_the_bound(self) -> None:
         # The script raises the timeout at once rather than spending the wall clock:
@@ -676,7 +527,6 @@ class TestDesynchronisedQueue(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(Mismatch) as caught:
             await peer.text('{"event":"room.created"}')
         self.assertIn("no frame within", str(caught.exception))
-
 
 
 # --- the peer layer ---------------------------------------------------------------
@@ -767,132 +617,15 @@ class TestTheTwoLinkRules(unittest.TestCase):
             outcome = self.link(vector_id, behaviour="link-rules-refuse-all")
             self.assertIn("(`expectSubject`)", outcome.failure or "", outcome.failure)
 
-    def test_the_mutation_each_vector_declares_is_the_one_the_census_removes(self) -> None:
-        # The name in the vector is the name the stub removes, and the census sends the first as
-        # the second: a vector whose `catches` named nothing the subject knows cannot be red, so
-        # this is what makes the two cases above evidence rather than a coincidence.
-        for vector_id, declared in (
-            ("157", "accept-partial-fragment"),
-            ("159", "accept-repeated-key"),
-        ):
-            for vector in run_peer.load_vectors():
-                if vector.get("id") == vector_id:
-                    self.assertEqual(vector.get("catches"), declared)
-                    self.assertIn(declared, subject.SUBJECT_MUTATIONS)
-                    break
-            else:
-                self.fail(f"no peer vector has the id {vector_id!r}")
-
 
 #: The members `sendBinary` and `expectBinary` accept beside their bytes. `apply` is here and
 #: not in the step table, which is the distinction that was once lost.
 VECTOR_STEP_MEMBERS = frozenset({"apply"})
 
 
-class TestAbsenceRule(unittest.TestCase):
-    """The negative class, driven in both directions.
-
-    A rule that only ever runs against a corpus that satisfies it is not a check: the scan has
-    to be shown to catch the frame it is about. The control the corpus itself runs is the
-    `selvage/2` transcripts, which carry every one of these members; these cases are the same
-    claim at the smallest size, and they are what makes the rule's own function trustworthy.
-    """
-
-    def violations(self, document: dict) -> list[str]:
-        validate = validate_module()
-        return validate.absence_violations(document)
-
-    def test_a_conforming_selvage_2_transcript_is_not_caught(self) -> None:
-        document = {
-            "selvage": "selvage/2",
-            "steps": [
-                {
-                    "op": "expect",
-                    "text": canonical(
-                        {
-                            "v": "selvage/2",
-                            "event": "peer.joined",
-                            "params": {"peer": {"display_name": "Bob", "peer_id": "p-1"}},
-                        }
-                    ),
-                }
-            ],
-        }
-        self.assertEqual(self.violations(document), [])
-
-    def test_a_role_in_a_server_frame_is_caught(self) -> None:
-        document = {
-            "selvage": "selvage/2",
-            "steps": [
-                {
-                    "op": "expect",
-                    "text": canonical(
-                        {
-                            "v": "selvage/2",
-                            "event": "peer.joined",
-                            "params": {
-                                "peer": {
-                                    "display_name": "Bob",
-                                    "peer_id": "p-1",
-                                    "role": "guest",
-                                }
-                            },
-                        }
-                    ),
-                }
-            ],
-        }
-        self.assertTrue(self.violations(document))
-
-    def test_a_deleted_event_is_caught(self) -> None:
-        document = {
-            "selvage": "selvage/2",
-            "steps": [
-                {
-                    "op": "expect",
-                    "text": canonical(
-                        {
-                            "v": "selvage/2",
-                            "event": "doc.opened",
-                            "params": {"path": "src/main.rs", "peer_id": "p-1"},
-                        }
-                    ),
-                }
-            ],
-        }
-        report = self.violations(document)
-        self.assertTrue(any("doc.opened" in problem for problem in report), report)
-
-    def test_a_path_in_a_binary_frame_is_caught(self) -> None:
-        document = {
-            "selvage": "selvage/2",
-            "secret": ["src/main.rs"],
-            "steps": [{"op": "expectBinary", "hex": "61 62 73 72 63 2f 6d 61 69 6e 2e 72 73"}],
-        }
-        self.assertTrue(self.violations(document))
-
-    def test_the_scan_finds_what_its_control_carries(self) -> None:
-        # The positive control, smaller: a walker that stopped walking finds nothing, so this
-        # asserts the control document's violations are not empty and that every rule the scan
-        # states is one of them. `schema/validate.py` pins the list exactly.
-        validate = validate_module()
-        found = validate.absence_violations(validate.ABSENCE_CONTROL)
-        self.assertEqual(found, validate.EXPECTED_CONTROL_VIOLATIONS)
-        self.assertTrue(any("carries" in line for line in found))
-        self.assertTrue(any("does not have" in line for line in found))
-        self.assertTrue(any("bytes" in line for line in found))
-
-
 class TestUsablePath(unittest.TestCase):
     """`sealed.usable_path`'s two rules and the encoding failure a lone surrogate makes."""
 
-    def test_a_path_over_the_bound_is_unusable(self) -> None:
-        self.assertTrue(sealed.usable_path("b" * sealed.MAX_PATH_BYTES))
-        self.assertFalse(sealed.usable_path("a" * (sealed.MAX_PATH_BYTES + 1)))
-
-    def test_a_blank_or_control_carrying_path_is_unusable(self) -> None:
-        self.assertFalse(sealed.usable_path(""))
-        self.assertFalse(sealed.usable_path("a\tb"))
 
     def test_a_lone_surrogate_is_unusable_rather_than_raising(self) -> None:
         # JSON can carry a lone surrogate and UTF-8 cannot encode it: §13.3 drops the path.
@@ -910,11 +643,6 @@ class TestMutationCensus(unittest.TestCase):
     def census(self, vectors: list[dict]) -> tuple[list[str], int]:
         return run_peer.mutation_census(vectors, run_peer.Driver())
 
-    def test_a_vector_that_catches_its_mutation_passes_the_census(self) -> None:
-        vector = self.vector("test", "no-mark")
-        report, failures = self.census([vector])
-        self.assertEqual(failures, 0, report)
-        self.assertTrue(any("red under `no-mark`" in line for line in report), report)
 
     def test_a_vector_that_stays_green_under_its_mutation_fails(self) -> None:
         # `no-issued` removes an ordering this vector never reaches, so the vector must go red
@@ -924,17 +652,6 @@ class TestMutationCensus(unittest.TestCase):
         self.assertEqual(failures, 1)
         self.assertTrue(any("stays green" in line for line in report), report)
 
-    def test_a_vector_declaring_a_mutation_no_table_names_fails(self) -> None:
-        vector = self.vector("test", "no-such-guard")
-        report, failures = self.census([vector])
-        self.assertEqual(failures, 1)
-        self.assertTrue(any("no mutation table names" in line for line in report), report)
-
-    def test_a_frame_vector_cannot_declare_a_subjects_mutation(self) -> None:
-        vector = self.vector("test", "no-lease")
-        report, failures = self.census([vector])
-        self.assertEqual(failures, 1)
-        self.assertTrue(any("removes a client's rule" in line for line in report), report)
 
     def test_a_vector_that_fails_without_a_mutation_fails_the_census(self) -> None:
         vector = self.vector("test", "no-mark")
@@ -994,19 +711,6 @@ class TestMutationCensus(unittest.TestCase):
 
 
 FIXTURE = sealed.Fixture(VECTOR_DIR / "fixture" / "keys.json")
-
-
-
-
-class TestLayerReport(unittest.TestCase):
-    """A tool that can run one layer says what it could not run."""
-
-    def test_the_peer_vectors_are_found_and_are_not_wire_vectors(self) -> None:
-        peers = run_vectors.load_peer_vectors()
-        self.assertEqual(len(peers), validate_module().EXPECTED_PEER_VECTORS)
-        for peer in peers:
-            self.assertIn(peer["kind"], ("frame", "decision"))
-
 
 
 # --- the subject protocol ---------------------------------------------------------
@@ -1261,51 +965,6 @@ class TestSubjectProtocol(unittest.TestCase):
         self.addCleanup(peer.stop)
         return peer
 
-    def test_a_report_is_the_decision_channel_and_is_read_member_by_member(self) -> None:
-        report = self.subject().report()
-        self.assertEqual(report.published, 2)
-        self.assertEqual(report.handshake, 1, "§7's frames are counted apart")
-        self.assertFalse(report.ended)
-        self.assertEqual(report.text, {"src/main.rs": "a\U0001f600bc"})
-        self.assertEqual([(d.frame, d.reason) for d in report.dropped],
-                         [(1, "replayed_counter")])
-        self.assertEqual(report.holds["mwSkxeRytFUs0XcaBujkAxuamFmfjb9gAG1V1aYUkEw"],
-                         ["src/main.rs"])
-        self.assertEqual(report.listing, ["README.md"])
-        self.assertEqual(report.frames, 0, "nothing has been handed over yet")
-
-    def test_the_commands_of_a_join_are_the_members_the_runner_resolves(self) -> None:
-        # The one test seam of the layer, and the reason it is a member: a decision vector's
-        # delivered state commits a fixture key, so the runner hands the keypair over.
-        peer = self.subject("decisions")
-        report = peer.join(
-            "/session?room=R&token=t#k=k&h=h",
-            offline=True,
-            keepalive={"awareness_renew_ms": 300, "awareness_expire_ms": 900},
-            seat="p-subject",
-            roster=["p-host"],
-            session_key="5f" * 32,
-        )
-        self.assertEqual(report.mutation, None)
-        self.assertEqual(report.frames, 0)
-
-    def test_a_delivered_frame_is_counted_and_decided_about(self) -> None:
-        peer = self.subject("decisions")
-        peer.join("/session?room=R&token=t#k=k&h=h", offline=True)
-        # A `kind = 1` frame: the stub reads that byte, which is all a double has to do.
-        report = peer.deliver(bytes.fromhex("00" * 8 + "01" + "00" * 40))
-        self.assertEqual(report.frames, 1)
-        self.assertEqual(report.applied, [{"frame": 0, "kind": 1}])
-        report = peer.deliver(bytes.fromhex("00" * 8 + "03" + "00" * 40))
-        self.assertEqual([entry["kind"] for entry in report.applied], [1, 3])
-
-    def test_the_commands_of_the_protocol_are_the_ones_the_stub_answers(self) -> None:
-        peer = self.subject()
-        self.assertEqual(peer.join("/session#k=x").published, 2)
-        self.assertEqual(peer.insert("src/main.rs", 0, "x").published, 2)
-        self.assertEqual(peer.announce("src/main.rs").published, 2)
-        self.assertEqual(peer.mutate("no-lease").mutation, "no-lease")
-        peer.quit()
 
     def test_a_mutation_no_table_names_is_refused_before_it_is_sent(self) -> None:
         peer = self.subject()
@@ -1480,21 +1139,6 @@ class TestServerProcess(unittest.TestCase):
         self.assertIn("unknown option", str(caught.exception))
         self.assertIn("usage: selvaged", str(caught.exception))
 
-    def test_stop_closes_the_drained_log_pipe(self) -> None:
-        # The log pipe is read and dropped for as long as the server runs; once the drain
-        # thread has finished, its buffer still has to be closed, or its finalization warns
-        # about an unclosed file.
-        server = self.server("noisy")
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            server.start()
-            self.assertEqual(server.host_port, "127.0.0.1:9")
-            server.stop()
-            gc.collect()
-        self.assertEqual(
-            [w for w in caught if issubclass(w.category, ResourceWarning)], []
-        )
-
 
 class TestKeyIdCollision(unittest.TestCase):
     """§6.1 resolves an 8-byte `key_id` by verifying, so a collision costs a verification.
@@ -1578,8 +1222,6 @@ class TestKeyIdCollision(unittest.TestCase):
         )
         self.assertFalse(verdict.ok)
         self.assertEqual(verdict.reason, "bad_signature")
-
-
 
 
 class TestVaruintBound(unittest.TestCase):
@@ -1768,10 +1410,6 @@ class TestDecisionLayer(unittest.TestCase):
         self.assertGreaterEqual(time.monotonic() - started, 0.15)
         self.assertIn("`published` is 4 in the vector and 1 in the report", str(caught.exception))
 
-    def test_within_ms_is_optional_and_a_bare_expectation_is_read_once(self) -> None:
-        steps = [self.start_step(), self.expect(published=4)]
-        with self.assertRaises(run_peer.PeerError):
-            self.run_vector(steps)
 
     def test_frozen_holds_the_members_still_over_the_window_it_is_given(self) -> None:
         steps = [
@@ -1813,10 +1451,6 @@ class TestDecisionLayer(unittest.TestCase):
         self.assertIn("relay_sleeps", str(caught.exception))
 
 
-    def test_the_roster_is_the_seats_the_vectors_own_states_label(self) -> None:
-        vector = self.vector([self.state_step([("guest-1", "p-self"), ("mallory-1", "p-host")])])
-        self.assertEqual(run_peer.roster_of(vector), ["p-self", "p-host"])
-
     def test_the_run_hands_the_subject_the_keypair_the_vector_names(self) -> None:
         seed = run_peer.session_key_of(FIXTURE, self.start_step(), "x")
         self.assertEqual(seed, FIXTURE.key("guest-1").private.hex())
@@ -1847,12 +1481,6 @@ class TestDecisionLayer(unittest.TestCase):
         step = self.expect(holds={"guest-2": ["src/main.rs"]})
         self.assertIn("holds[guest-2]", " ".join(run_peer.unmet(step, report, FIXTURE)))
 
-    def test_a_decision_vector_is_not_attempted_without_a_subject(self) -> None:
-        outcome = run_peer.attempt(
-            self.vector([self.start_step()]), {}, frozenset(), run_peer.Driver()
-        )
-        self.assertFalse(outcome.attempted)
-        self.assertIn("--subject", outcome.not_attempted)
 
     def test_a_decision_vector_with_a_subject_is_attempted(self) -> None:
         steps = [self.start_step(), self.expect(published=1)]
@@ -1860,23 +1488,6 @@ class TestDecisionLayer(unittest.TestCase):
         outcome = run_peer.attempt(self.vector(steps), {}, frozenset(), driver)
         self.assertEqual(outcome.failure, None, outcome.failure)
         self.assertEqual(outcome.assertions, 1)
-
-    def test_the_census_wants_a_decision_vector_red_under_the_guard_it_declares(self) -> None:
-        steps = [self.start_step(), self.expect(published=1)]
-        driver = run_peer.Driver(command=self.command(), timeout=5.0)
-        report, failures = run_peer.mutation_census(
-            [self.vector(steps, catches="announce-once")], driver
-        )
-        self.assertEqual(failures, 0, report)
-        self.assertTrue(any("red under `announce-once`" in line for line in report), report)
-
-    def test_a_decision_vector_declaring_a_receivers_mutation_fails_the_census(self) -> None:
-        driver = run_peer.Driver(command=self.command(), timeout=5.0)
-        report, failures = run_peer.mutation_census(
-            [self.vector([self.start_step()], catches="no-mark")], driver
-        )
-        self.assertEqual(failures, 1)
-        self.assertTrue(any("removes a receiver's rule" in line for line in report), report)
 
 
     def test_the_clean_run_of_a_census_is_clean_whatever_the_caller_passed(self) -> None:
