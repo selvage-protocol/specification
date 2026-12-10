@@ -185,6 +185,26 @@ def matches(expected: object, actual: object, bindings: Bindings) -> None:
         )
 
 
+def _positional_leaves(value: object, path: tuple = ()):
+    """The (path, scalar) pairs of a value, outside any unordered member.
+
+    A placeholder is not a leaf: it takes the wire value, so it rules nothing out.
+    The path crosses objects and ordered arrays only, because a member the prose
+    leaves unordered can match at any position, and a leaf under one therefore
+    rules nothing out by its position either.
+    """
+    if isinstance(value, dict):
+        for member, entry in value.items():
+            if member not in UNORDERED:
+                yield from _positional_leaves(entry, path + (member,))
+    elif isinstance(value, list):
+        for index, entry in enumerate(value):
+            yield from _positional_leaves(entry, path + (index,))
+    elif value is None or isinstance(value, (str, int, float)):
+        if not (isinstance(value, str) and value.startswith("$")):
+            yield path, value
+
+
 def matches_unordered(want: object, have: object, bindings: Bindings) -> None:
     """Matches an array the prose leaves unordered: as a multiset, then in the wire's order.
 
@@ -206,14 +226,27 @@ def matches_unordered(want: object, have: object, bindings: Bindings) -> None:
     used = [False] * len(have)
     # Where each of the vector's members was found on the wire.
     at: list[int] = []
+    # Each wire member is indexed by the concrete leaves it carries at a
+    # positional path. A vector member with such a leaf can only match a wire
+    # member carrying the same leaf at the same path, so the trial below runs
+    # against that bucket in wire order and never against the members the leaf
+    # already rules out. Without the index, a roster in the opposite order to
+    # the vector's costs a trial, with a full bindings clone, against nearly
+    # every wire member.
+    by_leaf: dict[tuple, list[int]] = {}
+    for index, candidate in enumerate(have):
+        for leaf in _positional_leaves(candidate):
+            by_leaf.setdefault(leaf, []).append(index)
     for value in want:
         found: tuple[int, Bindings] | None = None
-        for index, candidate in enumerate(have):
+        leaf = next(_positional_leaves(value), None)
+        candidates = by_leaf.get(leaf, ()) if leaf is not None else range(len(have))
+        for index in candidates:
             if used[index]:
                 continue
             trial = bindings.clone()
             try:
-                matches(value, candidate, trial)
+                matches(value, have[index], trial)
             except Mismatch:
                 continue
             found = (index, trial)
