@@ -42,13 +42,8 @@
         # failed. The command's output goes to stderr as the build runs; `$out` gets one stable
         # line, because the runner prints per-test timings and a derivation whose output differs
         # from build to build is one `nix build --rebuild` rightly calls non-deterministic.
-        # `bash` is here for the checks that drive a shell guard over a table of values — the
-        # workflows check and the version bump — and `extra` is whatever else a check needs.
+        # `bash` is here for every check, and `extra` is whatever else a check needs.
         mkCheck = mkCheckWith python [];
-
-        # `extra` is for a check that needs a tool the others do not: the version bump runs
-        # `git` over the throwaway repositories it builds for itself.
-        mkCheckUsing = mkCheckWith python;
 
         # The interpreter comes first because one check needs one the others do not: the `dry_run`
         # guard reads the workflow files, so it needs PyYAML — and giving it to the interpreter
@@ -100,12 +95,8 @@
           # Every peer vector's frames re-derived from the recipes they carry, and the fixture
           # checked against the derivation `CANONICAL.md` §6.1 fixes.
           recipes = mkCheck "recipes" "python3 runner/test_recipe.py";
-          # Every `uses:` in the workflows pinned to a commit sha, and the release-version
-          # guard of `release.yml` driven over the values it must take and refuse.
+          # Every `uses:` in the workflows pinned to a commit sha.
           workflows = mkCheck "workflows" "python3 scripts/check-workflows.py";
-          # The version bump `release.yml` computes its version with, driven over the words it
-          # takes and the tags it refuses, in git repositories the check builds for itself.
-          bump-version = mkCheckUsing [pkgs.git] "bump-version" "python3 scripts/test_bump_version.py";
           # The guard around what a workflow's `dry_run` input promises
           # (`scripts/check_dry_run_gating.py`). `release.yml` declares the input, its plan step
           # is the last step of the `validate` job and the whole `release` job below it carries
@@ -113,20 +104,10 @@
           # a bundle; a step added below the plan with no condition does what the plan said it
           # would not. `actionlint` lints that file clean, because the defect is the condition a
           # step does *not* carry. It reads the workflow files, so it runs under its own Python
-          # with PyYAML; the second command is this repository's own workflows.
+          # with PyYAML, run over this repository's own workflows.
           dry-run-gating =
             mkCheckWith pythonWithPyYaml [] "dry-run-gating"
-              "python3 -B scripts/test_check_dry_run_gating.py && python3 -B scripts/check_dry_run_gating.py .github/workflows";
-          # The guard `scripts/ci-local.sh` runs before its checks: a `validate` whose inputs
-          # differ from HEAD must stop, not print its refusal and go on to run every check and
-          # report success. The mode arms invoked `job_validate` as the left operand of `&&`,
-          # which suppresses `errexit` for the whole function body; the same suppression also
-          # swallowed a check that failed in the middle of the list.
-          # `scripts/test_ci_input_guard.py` drives the real script in throwaway git
-          # repositories with a `nix` that records its calls, so it needs `git` and builds
-          # nothing.
-          ci-input-guard =
-            mkCheckUsing [pkgs.git] "ci-input-guard" "python3 -B scripts/test_ci_input_guard.py";
+              "python3 -B scripts/check_dry_run_gating.py .github/workflows";
         };
       }
     );

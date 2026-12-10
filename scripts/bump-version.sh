@@ -85,9 +85,8 @@ fi
 # The highest release tag. Each candidate is put through the shape rule, so a tag it
 # refuses is not a version here either; `sort -t.` compares the three components as
 # numbers, which a plain sort does not (`v0.10.0` sorts below `v0.9.9` read as text). The
-# rule runs through `bash` rather than by its own shebang: this is a build-sandbox check as
-# well as a release step (`scripts/test_bump_version.py`), and a nix build sandbox has no
-# `/usr/bin/env` for that shebang to find.
+# rule runs through `bash` rather than by its own shebang: this is a build-sandbox check, and
+# a nix build sandbox has no `/usr/bin/env` for that shebang to find.
 highest=$(
   git tag --list 'v*' |
     while read -r tag; do

@@ -2,10 +2,7 @@
 
 These are deterministic implementation-test recipes for `PROTOCOL.md` §7,
 §9.1, §13.6 and §13.9. They are not new corpus vectors or evidence that a
-particular client passes. The request-accounting reference in
-`runner/sync_requests.py`, exercised by `runner/test_runner.py`, covers finite
-request decisions using verified fixture keys. It does not encode CRDT history,
-implement a subject, or prove loss recovery or viewer-history exclusion.
+particular client passes.
 
 ## Two replicas: lose an update, retain history, replace the key
 
@@ -38,7 +35,7 @@ replace or regenerate that history from visible text.
 
 ## Two replicas: lose published history, recommit the same local writer key
 
-Use the actual two-replica harness above, not the Python accounting reference.
+Use the actual two-replica harness above.
 A is the host/writer; B is an already-handshaken writer. Keep the socket and
 both replicas throughout: this is not a fresh-key reconnect or viewer promotion.
 
@@ -207,15 +204,6 @@ pending-dependency integration or deletion-set replay/encoding. Its `Replica`
 therefore cannot stand in for the actual implementations in the two-replica
 recipes. Extending it into a new full CRDT is outside these recipes.
 
-The accounting reference consumes already decoded message envelopes. It validates
-inner Step1 vectors for readiness and keeps an earlier valid request when a later
-inner vector/subtype is invalid; it does not change `sealed.Reader`'s existing
-whole-frame refusal for malformed outer framing. Actual stream-application and
-valid-prefix Update effects must be checked in the implementation recipes above.
-Its `published` call records a caller-reported successful queue, not an exercised
-asynchronous seal/transport boundary. None of these Python results establishes
-that the separate client publication, edit-classification or adapter corrections
-are complete.
 
 Before adding a corpus vector, obtain known-correct emitted fixtures and subject
 reports from the settled implementation semantics. Confirm the request clock,
