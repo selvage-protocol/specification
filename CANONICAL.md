@@ -510,7 +510,7 @@ The **room state** has exactly three members. `PROTOCOL.md` §7.1 says what each
 
 - `issued`: a count in §2.4's form and inside its bound, `1` on the first state the host
   publishes. `0` is a count and not a malformed member: a receiver's mark starts at `0`, so a state
-  or a closing at `0` is refused `stale_issued` at step 9 above, which is where the value is read.
+  or, while the receiver holds a verified state, a closing at `0` is refused `stale_issued` at step 9 above, which is where the value is read. A closing at `0` received with no verified state is ignored under the ignored-frame rule above.
 - `listing`: an array of paths, each held to `PROTOCOL.md` §5's rule for one, written ascending by
   UTF-16 code unit. A path that breaks that rule is dropped at the receiver, and neither the frame
   nor the state is refused for it (§13.3, and step 8 above).
