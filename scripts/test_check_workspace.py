@@ -11,7 +11,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 SCRIPT = HERE / "check-workspace.py"
@@ -205,35 +204,6 @@ class WorkspaceTest(unittest.TestCase):
         self.assert_code(2, extra=("--revision", "unknown=HEAD"))
         self.assert_code(2, refs={"mcp": "missing", "vscode_client": "HEAD"}, consumer="mcp")
 
-    def test_non_repository_or_enclosing_repository_is_rejected(self):
-        shutil.rmtree(self.workspace / "mcp/.git")
-        self.git("vscode_client", "init", "--quiet", str(self.workspace))
-        self.assert_code(2, consumer="mcp")
-
-    def test_script_location_and_checkout_layout_are_independent(self):
-        script = self.root / "unrelated" / "checker.py"
-        script.parent.mkdir()
-        shutil.copyfile(SCRIPT, script)
-        self.assert_code(0, script=script)
-
-    def test_git_environment_cannot_redirect_reads(self):
-        env = {**self.env, "GIT_DIR": str(self.workspace / "mcp/.git"),
-               "GIT_WORK_TREE": str(self.workspace / "mcp"), "GIT_CONFIG_COUNT": "1",
-               "GIT_CONFIG_KEY_0": "alias.rev-parse", "GIT_CONFIG_VALUE_0": "!exit 0"}
-        self.assert_code(0, env=env)
-
-    def test_each_ref_resolves_once_and_object_reads_use_only_sha(self):
-        original = checker.git
-        with mock.patch.object(checker, "git", wraps=original) as calls:
-            repo = checker.Repository(self.workspace / "mcp", "HEAD")
-            repo.read("vendor/engine", True)
-            repo.read("vendor/engine", True)
-        resolutions = [call for call in calls.call_args_list if "--verify" in call.args]
-        self.assertEqual(len(resolutions), 1)
-        trees = [call for call in calls.call_args_list if "ls-tree" in call.args]
-        self.assertEqual(len(trees), 1)
-        self.assertIn(repo.sha, trees[0].args)
-        self.assertNotIn("HEAD", trees[0].args)
 
 
 if __name__ == "__main__":

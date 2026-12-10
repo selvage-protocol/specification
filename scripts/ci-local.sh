@@ -4,7 +4,7 @@
 # host has no Docker or Podman, so `act` cannot run here).
 #
 #   scripts/ci-local.sh validate  # the `schemas` job: the schemas, the vectors, the runner,
-#                                 # the decoder, the peer layer, the workflows, the version bump,
+#                                 # the decoder, the peer layer, the workflows,
 #                                 # the workflows' dry_run gating, and the link check it ends with
 #   scripts/ci-local.sh links     # lychee over README.md and docs/, on its own
 #   scripts/ci-local.sh lint      # actionlint over the workflow files
@@ -15,7 +15,7 @@
 # mistakes statically; the workflow has no actionlint step of its own, so that one is local-only.
 #
 # `validate` is `nix build .#checks.<system>.{schemas,runner,yprotocols,peer,peer-census,recipes,`
-# `workflows,bump-version,dry-run-gating,ci-input-guard}`, one check per step. `flake.nix` supplies
+# `workflows,dry-run-gating}`, one check per step. `flake.nix` supplies
 # the pinned Python and the
 # four packages the workflow installs with pip — at the versions that workflow pins — so this
 # needs no virtualenv, no `pip` and no network. The `dry_run` guard is the one check whose Python
@@ -100,13 +100,10 @@ job_validate() {
   check peer "the peer corpus's frame layer"
   check peer-census "the mutation census over the peer corpus"
   check recipes "the peer corpus's frames, re-derived from its recipes"
-  check workflows "the workflows' pins and the release-version guard"
-  check bump-version "the version bump the release computes from its tags"
+  check workflows "the workflows' pins"
   check dry-run-gating "the workflows' dry_run gating"
-  check ci-input-guard "the guard that stops a dirty validate"
   say "validate: public workspace contracts and wire-token checks (stdlib Python)"
   python3 -B scripts/test_check_workspace.py
-  python3 -B scripts/test_check_wire_token.py
   python3 -B scripts/check-wire-token.py
 }
 

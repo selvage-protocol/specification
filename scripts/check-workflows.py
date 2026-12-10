@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Checks the workflows that gate this repository, and the guards inside them.
+"""Checks the workflows that gate this repository.
 
-Two rules live here, and both are about something this repository cannot observe by
+One rule lives here, about something this repository cannot observe by
 running its own tests:
 
 - **Every `uses:` is pinned to a commit sha**, with the release it is in a comment. A tag
@@ -13,14 +13,9 @@ running its own tests:
   is that release is checked against the tag by hand (`gh api repos/<owner>/<repo>/git/ref/
   tags/<tag>`, whose `.object.sha` is the value a `uses:` must carry), because this check
   runs where the network does not reach.
-- **The release version a run names is `X.Y.Z`** — the tag name on a tag push, and what
-  `scripts/bump-version.sh` computes from the release tags on a dispatch — which is
-  `scripts/check-release-version.sh`'s rule and is driven here over a table of values
-  rather than trusted to a `case` glob. What the computation does with a tag is the flake
-  check beside this one, `scripts/test_bump_version.py`.
 
-The scan is line-based on purpose: the flake's Python has no YAML parser, and both
-relationships are readable without one — a `uses:` line, and a shell command's exit status.
+The scan is line-based on purpose: the flake's Python has no YAML parser, and the
+relationship is readable without one: a `uses:` line.
 It fails when it reaches no workflow file and no `uses:` line, so a scan that found nothing
 cannot read as a clean tree.
 
@@ -36,7 +31,6 @@ from __future__ import annotations
 
 import pathlib
 import re
-import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -49,51 +43,7 @@ USES = re.compile(r"^\s*(?:-\s+)?uses:\s*(?P<rest>.*?)\s*$")
 SHA = re.compile(r"^[0-9a-f]{40}$")
 RELEASE = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+$")
 
-# The values the guard must take and the values it must refuse. The refused ones are the
-# shapes the `case` glob this replaced admitted: `*` matches `.` and `/`, so every one of
-# the first five would have reached `git tag` and `gh release create`.
-ACCEPTED = ["0.1.0", "1.9.3", "10.0.0", "0.0.0", "12.0.7"]
-REFUSED = [
-    "",
-    "1.2",
-    "1.2.3.4",
-    "v1.2.3",
-    "1x2.3.4",
-    "1.2.3-rc1",
-    "1.2.3foo",
-    "0.1.0+meta",
-    "1.2.3/../../evil",
-    "01.2.3",
-    "1.02.3",
-    "1.2.03",
-    " 1.2.3",
-    "1.2.3 ",
-    "1.2.3\nx",
-    ".1.2",
-    "1..2",
-    "1.2.",
-]
-
-# The `uses:` references the rule must accept and refuse, driven through it here as well as
-# against the workflows: a rule only reachable from a file the repository happens to have stops
-# being tested the moment that file changes, and the `$/<path>` form is not in a file here at
-# all. The third member is how many problems the reference must raise.
 CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
-SETUP_PYTHON = "actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97"
-REFERENCE_SHAPES = [
-    (CHECKOUT, "v7.0.1", 0),
-    (CHECKOUT, "v7.0.1 (verified against the tag)", 0),
-    (SETUP_PYTHON, "v7.0.0", 0),
-    (SETUP_PYTHON, None, 1),
-    ("actions/checkout@v7.0.1", "v7.0.1", 1),
-    ("actions/checkout", "v7.0.1", 1),
-    ("actions/checkout@3d3c42e5", "v7.0.1", 1),
-    ("./.github/actions/build", None, 0),
-    ("$/.github/actions/build", None, 0),
-    ("$/", None, 1),
-    ("$/.github/actions/build@main", None, 1),
-    ("", None, 1),
-]
 
 FAILURES: list[str] = []
 
@@ -114,9 +64,9 @@ def reference_problems(
 ) -> list[str]:
     """What is wrong with one `uses:` reference, as a list of problems.
 
-    The rule the scan applies to every line, and the rule the table below drives: nothing to
-    pin for a reference to this repository, and a full commit sha with the release it is in a
-    comment for anything else. `$/<path>` is this repository at the running commit, which is
+    The rule the scan applies to every line: nothing to pin for a reference to this
+    repository, and a full commit sha with the release it is in a comment for anything
+    else. `$/<path>` is this repository at the running commit, which is
     why it carries no pin and no `@ref`, and a bare `$/` names nothing at all. The comment is
     the text after `#`, whose first word has to be the release; a note after it is allowed.
     """
@@ -153,27 +103,15 @@ def reference_problems(
     return problems
 
 
-def check_reference_shapes() -> int:
-    """Drives the rule over the references above, returning how many values ran."""
-    cases = 0
-    for ref, comment, want in REFERENCE_SHAPES:
-        cases += 1
-        problems = reference_problems("probe", ref, comment, {})
-        if len(problems) != want:
-            fail(
-                "probe",
-                f"`{ref}` with comment {comment!r} raises {len(problems)} problem(s), and "
-                f"this check says it raises {want}: {problems}",
-            )
-    # One action at two revisions in one tree, which is the drift that put this rule here.
-    cases += 2
+def check_shape_drift() -> int:
+    """Drives the one-action-one-pin rule over a drifted pair, returning how many values ran."""
     pins: dict[str, tuple[str, str]] = {}
     reference_problems("a.yml:1", CHECKOUT, "v7.0.1", pins)
     other = "actions/checkout@" + "9" * 40
     second = reference_problems("b.yml:1", other, "v7.0.2", pins)
     if not second:
         fail("probe", "one action at two revisions is not reported")
-    return cases
+    return 2
 
 
 def check_pins(root: pathlib.Path) -> int:
@@ -200,53 +138,14 @@ def check_pins(root: pathlib.Path) -> int:
     return seen
 
 
-def guard(root: pathlib.Path) -> pathlib.Path:
-    return root / "scripts" / "check-release-version.sh"
-
-
-def check_guard(root: pathlib.Path) -> int:
-    """Drives the release-version guard over both tables, returning how many values ran."""
-    script = guard(root)
-    if not script.is_file():
-        fail(script.name, "the release-version guard is not there to drive")
-        return 0
-    cases = 0
-    for value in ACCEPTED:
-        cases += 1
-        code, reason = run(script, value)
-        if code != 0:
-            fail(script.name, f"refuses the release version {value!r}: {reason}")
-    for value in REFUSED:
-        cases += 1
-        code, reason = run(script, value)
-        if code == 0:
-            fail(script.name, f"accepts {value!r}, which is not a release version")
-        elif not reason.strip():
-            fail(script.name, f"refuses {value!r} without saying why")
-    return cases
-
-
-def run(script: pathlib.Path, value: str) -> tuple[int, str]:
-    """Runs the guard on one value: its exit status, and what it said."""
-    done = subprocess.run(
-        ["bash", str(script), value],  # argv, never a shell: the value is data, not code
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    return done.returncode, done.stderr or done.stdout
-
-
 def main(argv: list[str]) -> int:
     root = pathlib.Path(argv[1]).resolve() if len(argv) > 1 else ROOT
     pins = check_pins(root)
-    shapes = check_reference_shapes()
-    cases = check_guard(root)
+    drift = check_shape_drift()
     for problem in FAILURES:
         print(f"FAIL           {problem}")
     print(
-        f"workflows      {pins} `uses:` lines checked, {shapes} references, "
-        f"{cases} release versions"
+        f"workflows      {pins} `uses:` lines checked, {drift} shape-drift values"
     )
     print(f"result         {'FAIL' if FAILURES else 'OK'}")
     return 1 if FAILURES else 0

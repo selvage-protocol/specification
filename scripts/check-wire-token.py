@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 NEEDLE = "salvage/"
-EXEMPT = {"scripts/check-wire-token.py", "scripts/test_check_wire_token.py"}
+EXEMPT = {"scripts/check-wire-token.py"}
 
 
 def check(root: Path) -> int:

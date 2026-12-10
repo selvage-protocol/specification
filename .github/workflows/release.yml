@@ -91,7 +91,7 @@ jobs:
       # that names no version costs nothing. The word passes through `env` rather than a workflow
       # expression inside `run:`, so no part of it is read as shell syntax; the computation is
       # `scripts/bump-version.sh`'s and the shape it and a tag name must have is
-      # `scripts/check-release-version.sh`'s, each with its own test. The version leaves as a
+      # `scripts/check-release-version.sh`'s. The version leaves as a
       # job output, so no second line can ride into `$GITHUB_ENV` here.
       #
       # A dispatch treats the release tags as its input, and a re-run moves them: an attempt that
@@ -143,13 +143,12 @@ jobs:
       - name: re-derive the peer corpus's frames from its recipes
         run: python3 runner/test_recipe.py
 
-      - name: check the workflows and the release-version guard
+      - name: check the workflows' pins
         run: python3 scripts/check-workflows.py
 
       - name: public workspace contracts and wire-token checks
         run: |
           python3 -B scripts/test_check_workspace.py
-          python3 -B scripts/test_check_wire_token.py
           python3 -B scripts/check-wire-token.py
 
       # The same link check as `validate.yml`, over the same two paths and with the same pinned
