@@ -47,7 +47,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import http.client
-import importlib.util
 import json
 import os
 import pathlib
@@ -61,6 +60,7 @@ from dataclasses import dataclass, field
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
+import corpus  # noqa: E402  (the path insert above makes it importable)
 import yprotocols  # noqa: E402  (the path insert above makes it importable)
 
 try:
@@ -896,20 +896,7 @@ async def replay(vector: dict, binary: str) -> dict[str, list[Incoming]]:
 
 def load_validate_module():
     """Loads `schema/validate.py` unchanged, for its checks and its corpus pins."""
-    spec = importlib.util.spec_from_file_location(
-        "selvage_schema_validate", SCHEMA_DIR / "validate.py"
-    )
-    module = importlib.util.module_from_spec(spec)
-    try:
-        spec.loader.exec_module(module)
-    except ImportError as error:
-        print(
-            f"schema/validate.py needs jsonschema and referencing: {error}\n"
-            "install them with `pip install jsonschema referencing`.",
-            file=sys.stderr,
-        )
-        raise SystemExit(2) from error
-    return module
+    return corpus.load_validate_module(SCHEMA_DIR)
 
 
 def run_schema_checks() -> tuple[int, int]:
@@ -950,13 +937,7 @@ PEER_LAYER_NOTE = (
 
 
 def load_vectors() -> list[dict]:
-    vectors = []
-    for path in sorted(vector_dir().glob("*.json")):
-        with path.open() as handle:
-            vector = json.load(handle)
-        vector["_file"] = path.name
-        vectors.append(vector)
-    return sorted(vectors, key=lambda vector: vector.get("id", ""))
+    return corpus.load_vectors(vector_dir(), ReplayError)
 
 
 def check_corpus_size(vectors: list[dict], expected: int) -> None:
@@ -967,11 +948,7 @@ def check_corpus_size(vectors: list[dict], expected: int) -> None:
     `schema/validate.py`'s `EXPECTED_WIRE_VECTORS` — the count has one home, and the schema
     half already pins it; this is the same pin where the real server is tested.
     """
-    if len(vectors) != expected:
-        raise ReplayError(
-            f"the directory holds {len(vectors)} vectors, and this suite pins "
-            f"{expected}: adding or removing a transcript is a deliberate edit"
-        )
+    corpus.check_corpus_size(vectors, expected, ReplayError, "vectors", "a transcript")
 
 
 def replay_all(binary: str) -> tuple[int, int]:
