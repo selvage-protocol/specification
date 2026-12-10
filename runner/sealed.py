@@ -111,6 +111,8 @@ MUTATIONS = {
     "refuse-bad-path": "step 8: a listing's or a holds' path that PROTOCOL.md §5 refuses refuses the frame, where §13.3 and §13.7 have the receiver drop it",
     "keep-long-path": "step 8: a path over §13.3's 4096-byte bound is kept where the receiver must drop it",
     "merge-peers": "an applied state merges into the keys the receiver holds instead of replacing them",
+    "obey-orphan-closing": "a closing that arrives before any verified state is applied instead of ignored, moving the issued mark with it",
+    "require-contiguous": "step 5: a counter above the mark is refused unless it is the mark plus one, where the relay may drop frames and a gap is no fault",
 }
 
 
@@ -565,8 +567,21 @@ def carries_control(path: str) -> bool:
     return any(unicodedata.category(character) in CONTROL_CATEGORIES for character in path)
 
 
-#: §13.3's and §13.7's bound on one path, in the bytes a listing carries it as.
-MAX_PATH_BYTES = 4096
+#: §13.3's and §13.7's bound on one path, in the bytes a listing carries it as. Read from
+#: `schema/limits.json`, the one file that publishes the number: a second literal here
+#: drifted silently while every test still agreed with itself, because the runner's own
+#: test compared against this constant rather than against the published bound.
+def _published_path_bytes() -> int:
+    limits = (
+        pathlib.Path(__file__).resolve().parent.parent / "schema" / "limits.json"
+    )
+    for entry in json.loads(limits.read_text())["limits"]:
+        if entry["name"] == "listing_path_bytes":
+            return int(entry["value"])
+    raise SealedError("schema/limits.json names no `listing_path_bytes` bound")
+
+
+MAX_PATH_BYTES = _published_path_bytes()
 
 
 def refused_by_shape(path: str) -> bool:
@@ -604,6 +619,10 @@ class Verdict:
 
     ok: bool
     reason: str | None = None
+    #: Neither applied nor refused: a closing that arrived before any verified state,
+    #: which §6.1's marks rule names as ignored. It moves neither mark, so the state
+    #: below it is still applied when it arrives.
+    ignored: bool = False
     sender: str | None = None
     kind: int | None = None
     counter: int | None = None
@@ -613,6 +632,8 @@ class Verdict:
     verified: str | None = None
 
     def __str__(self) -> str:
+        if self.ignored:
+            return f"ignored (kind {self.kind}, key {self.sender}, counter {self.counter})"
         if self.ok:
             return f"ok (kind {self.kind}, key {self.sender}, counter {self.counter})"
         return f"refused {self.reason}"
@@ -831,6 +852,32 @@ class Reader:
             if payload is None and "no-payload" not in mutations:
                 return self._refuse(envelope, kind, "bad_payload")
 
+        # A closing that arrives while the receiver holds no verified state is ignored,
+        # neither applied nor refused (`CANONICAL.md` §6.1's marks rule, `PROTOCOL.md`
+        # §13.10): `issued` is an order between two states, so with nothing applied there
+        # is nothing to compare it against, and obeying it here would let a relay move
+        # the issued mark with one frame and lock out the state below it. No mark moves.
+        # The closing's own `issued` is never read here, and step 9 below is not reached for
+        # an ignored closing: a first-frame closing carrying `issued` 0 is therefore ignored,
+        # where step 9's table reads a closing at the mark as refused. No conforming host
+        # writes that frame (its first closing is above its first state), so the divergence is
+        # deliberate and recorded here rather than a future fix.
+        if (
+            kind == 2
+            and isinstance(payload, dict)
+            and self.issued == 0
+            and "obey-orphan-closing" not in mutations
+        ):
+            return Verdict(
+                ok=False,
+                ignored=True,
+                sender=key.hex_id,
+                kind=kind,
+                counter=envelope.counter,
+                plaintext=plaintext,
+                payload=payload,
+                verified=b64url(key.public),
+            )
         if kind in (1, 2) and isinstance(payload, dict):
             if payload["issued"] <= self.issued and "no-issued" not in mutations:
                 return self._refuse(envelope, kind, "stale_issued")
@@ -847,6 +894,8 @@ class Reader:
     def _replayed(self, hex_id: str, envelope: Envelope) -> bool:
         if "no-mark" in self.mutations:
             return False
+        if "require-contiguous" in self.mutations:
+            return envelope.counter != self.marks.get(hex_id, 0) + 1
         return envelope.counter <= self.marks.get(hex_id, 0)
 
     def _kept_path(self, path: str) -> bool:

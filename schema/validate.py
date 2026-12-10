@@ -104,6 +104,10 @@ DATA_FILES = frozenset({"limits.json"})
 LIMITS_DISPLAY_NAME = "display_name_length"
 LIMITS_CLOSE_MIN = "close_code_min"
 LIMITS_CLOSE_MAX = "close_code_max"
+LIMITS_NESTING_DEPTH = "nesting_depth"
+#: The nesting bound `check_canonical` enforces, cross-checked against `limits.json` in
+#: `check_limits` so the two copies cannot drift apart silently.
+NESTING_DEPTH = 127
 # The bounds `limits.json` publishes, by name. The file is a registry an implementation reads, so a
 # deleted bound has to be a deliberate edit: without this a smaller file still parses, still names
 # units and sections, and still passes. Update it in the same commit that adds or removes a bound.
@@ -133,6 +137,8 @@ EXPECTED_LIMITS = frozenset(
         "listing_path_bytes",
         "listing_paths",
         "listing_path_bytes_total",
+        "frame_budget",
+        "absence_charge",
     }
 )
 
@@ -149,7 +155,7 @@ def schema_files() -> list[pathlib.Path]:
 # the corpus. The two layers are counted apart on purpose: they are committed and replayed by
 # different tools, and one number would let one layer's loss be paid by the other's gain.
 EXPECTED_WIRE_VECTORS = 25
-EXPECTED_PEER_VECTORS = 27
+EXPECTED_PEER_VECTORS = 30
 EXPECTED_FRAME_CHECKS = 33784
 EXPECTED_ASSERTIONS = 8394
 # The peer layer's own counts. `PEER_CHECKS` is one per peer step plus one per recipe, and
@@ -157,8 +163,8 @@ EXPECTED_ASSERTIONS = 8394
 # `runner/run_peer.py` runs without a client; a decision vector's `expectSubject` steps are checked
 # here and are not in this number, because they are asserted against a *subject* — a client named by
 # `--subject` — and are counted in that run's own summary rather than in a corpus-wide pin.
-EXPECTED_PEER_CHECKS = 232
-EXPECTED_PEER_ASSERTIONS = 74
+EXPECTED_PEER_CHECKS = 251
+EXPECTED_PEER_ASSERTIONS = 82
 
 # The error and close codes each vector asserts, in sorted order. A substitution inside a
 # closed vocabulary is schema-valid and count-identical, so this census is what makes one a
@@ -236,6 +242,9 @@ EXPECTED_REFUSALS = {
     "117": [],
     "118": ["unauthorised_content"],
     "119": [],
+    "120": [],
+    "121": ["bad_aead"],
+    "122": [],
     "151": ["unauthorised_content"],
     "152": ["stale_issued"],
     "153": [],
@@ -265,6 +274,9 @@ EXPECTED_MUTATIONS = {
     "117": "refuse-bad-path",
     "118": "no-roles",
     "119": "keep-long-path",
+    "120": "obey-orphan-closing",
+    "121": None,
+    "122": "require-contiguous",
     "151": "ignore-roles",
     "152": "ignore-issued",
     "153": "announce-once",
@@ -382,6 +394,7 @@ PEER_FRAME_OPS = frozenset(
         "corrupt",
         "expectVerify",
         "expectReject",
+        "expectIgnore",
         "expectPlaintext",
         "expectListing",
         "expectHolds",
@@ -404,7 +417,7 @@ PEER_DECISION_OPS = frozenset(
 # in the decision run's summary instead, because what they assert is about a *subject* and not
 # about a corpus of bytes.
 PEER_ASSERTION_OPS = frozenset(
-    {"expectVerify", "expectReject", "expectPlaintext", "expectListing", "expectHolds",
+    {"expectVerify", "expectReject", "expectIgnore", "expectPlaintext", "expectListing", "expectHolds",
      "expectDoc"}
 )
 PEER_OPS = {
@@ -433,6 +446,8 @@ PEER_FRAME_MUTATIONS = frozenset(
         "refuse-bad-path",
         "keep-long-path",
         "merge-peers",
+        "obey-orphan-closing",
+        "require-contiguous",
     }
 )
 PEER_SUBJECT_MUTATIONS = frozenset(
@@ -647,6 +662,19 @@ def check_canonical(text: str, where: str, label: str) -> None:
     except (json.JSONDecodeError, ValueError) as error:
         fail(where, f"{label}: not canonical: {error}")
         return
+    # §2.9's nesting bound: at most 127 objects and arrays nested. The reference server
+    # refuses deeper frames, so a vector carrying one would assert bytes no conforming
+    # receiver reads. Counted iteratively, the top frame itself being depth one.
+    depth = 0
+    stack = [(frame, 1)]
+    while stack:
+        value, level = stack.pop()
+        if isinstance(value, (dict, list)):
+            depth = max(depth, level)
+            children = value.values() if isinstance(value, dict) else value
+            stack.extend((child, level + 1) for child in children)
+    if depth > NESTING_DEPTH:
+        fail(where, f"{label}: nested {depth} deep, past CANONICAL.md §2.9's {NESTING_DEPTH}")
     canonical = json.dumps(
         frame, sort_keys=True, separators=(",", ":"), ensure_ascii=False
     )
@@ -1060,6 +1088,17 @@ def check_limits() -> int:
             f"common.json's display-name `maxLength` is {max_length}",
         )
 
+    if LIMITS_NESTING_DEPTH not in by_name:
+        fail(
+            "limits.json",
+            f"no {LIMITS_NESTING_DEPTH!r} entry for the nesting bound check_canonical enforces",
+        )
+    elif by_name[LIMITS_NESTING_DEPTH].get("value") != NESTING_DEPTH:
+        fail(
+            "limits.json",
+            f"{LIMITS_NESTING_DEPTH} is {by_name[LIMITS_NESTING_DEPTH].get('value')} and "
+            f"check_canonical enforces {NESTING_DEPTH}",
+        )
     errors = load_schema_document("errors.json")
     enum = None
     if errors is not None:
@@ -1086,6 +1125,30 @@ def check_limits() -> int:
                     "limits.json",
                     f"{name} is {by_name[name].get('value')} and errors.json's "
                     f"close-code vocabulary puts it at {want}",
+                )
+    # Every code in `errors.json`'s `errorCode` enum is either asserted by a vector or
+    # listed as never sent: without the cross-check a ninth code could enter the schema
+    # asserted nowhere and still validate. `room_gone` is the documented exemption
+    # (`PROTOCOL.md`: the code is defined for completeness and no frame carries it).
+    never_sent = {"room_gone"}
+    if errors is not None:
+        defined = ((errors.get("$defs") or {}).get("errorCode") or {}).get("enum")
+        if not isinstance(defined, list) or not all(isinstance(c, str) for c in defined):
+            fail("limits.json", "errors.json's `$defs.errorCode.enum` is not a string list to cross-check")
+        else:
+            asserted = {
+                entry.split(":", 1)[1]
+                for entries in EXPECTED_CODES.values()
+                for entry in entries
+                if ":" in entry and not entry.startswith("close:")
+                and not entry.split(":", 1)[1].startswith("x.")
+            }
+            if set(defined) != asserted | never_sent:
+                fail(
+                    "limits.json",
+                    "errors.json's `errorCode` vocabulary does not match the codes the "
+                    f"corpus asserts plus the never-sent set: defined {sorted(defined)}, "
+                    f"asserted-or-never-sent {sorted(asserted | never_sent)}",
                 )
     return len(entries)
 
@@ -1691,6 +1754,17 @@ def check_recipe(at: str, step: dict, fixture: dict) -> None:
             f"`payload` is for the kinds whose plaintext is a JSON object, and kind {kind} 's "
             "plaintext is a y-protocols stream",
         )
+    # A state's listing is ascending by UTF-16 code unit (`CANONICAL.md`'s canonical
+    # form for the sealed state, `PROTOCOL.md` §13.3): a recipe carrying any other order
+    # asserts bytes no conforming host seals, and the corpus runner re-encodes member
+    # order only, so nothing downstream would have caught it. UTF-16BE byte order is
+    # code-unit order, astral characters included.
+    if kind == 1 and has_payload and isinstance(recipe.get("payload"), dict):
+        listing = recipe["payload"].get("listing")
+        if isinstance(listing, list) and all(isinstance(p, str) for p in listing):
+            units = [p.encode("utf-16-be", "surrogatepass") for p in listing]
+            if units != sorted(units):
+                fail(at, "the state's `listing` is not ascending by UTF-16 code unit")
 
 
 def check_peer_step(at: str, step: dict, kind: str, fixture: dict, vocab: list[str]) -> list[str]:
@@ -1718,7 +1792,7 @@ def check_peer_step(at: str, step: dict, kind: str, fixture: dict, vocab: list[s
             )
             if wrong:
                 fail(at, f"`append` is two hex digits per byte: {wrong}")
-    elif op in ("expectVerify", "expectReject", "expectPlaintext"):
+    elif op in ("expectVerify", "expectReject", "expectIgnore", "expectPlaintext"):
         if not isinstance(step.get("frame"), str):
             fail(at, f"`{op}` needs the `frame` it reads")
         if op == "expectReject":
