@@ -69,7 +69,7 @@ KINDS = ("frame", "decision")
 #: The ops a frame vector's steps may use. `test_recipe.py` checks the recipes, and
 #: `schema/validate.py` checks these names against its own table, so a step the runner does
 #: not know is a failure in both halves rather than a vector that validates and cannot run.
-FRAME_OPS = ("seal", "corrupt", "expectVerify", "expectReject", "expectPlaintext",
+FRAME_OPS = ("seal", "corrupt", "expectVerify", "expectReject", "expectIgnore", "expectPlaintext",
              "expectListing", "expectHolds", "expectDoc")
 
 #: The ops a decision vector's steps may use, pinned against the same table.
@@ -316,6 +316,15 @@ def replay_frame(fixture: Fixture, vector: dict, mutations: frozenset[str]) -> i
                 raise PeerError(
                     f"{where}: the receiver refused `{step['frame']}` with "
                     f"`{verdict.reason}`, and the vector claims `{step['reason']}`"
+                )
+        elif op == "expectIgnore":
+            assertions += 1
+            _, raw = _frame(where, frames, step)
+            verdict = reader.read(raw)
+            if not verdict.ignored:
+                raise PeerError(
+                    f"{where}: the receiver did not ignore the frame "
+                    f"`{step['frame']}`: {verdict}"
                 )
         elif op == "expectPlaintext":
             assertions += 1
