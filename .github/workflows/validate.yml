@@ -33,12 +33,14 @@ jobs:
       # runner because a dependency moved, and pinned to the version the flake's nixpkgs
       # ships, so the sandbox and the runner run the same one. It ships wheels for every
       # supported interpreter, so this installs nothing from source.
+      # `hypothesis` is the y-protocols stream property test's generator (`runner/test_yprotocols.py`),
+      # pinned to the version the flake's nixpkgs ships, like the rest.
       #
       # `pyyaml` is the `dry_run` guard's, not the validator's: `scripts/check_dry_run_gating.py`
       # reads the workflow files, and the flake gives that check an interpreter of its own with
       # this in it (see `flake.nix`), pinned to the same version.
       - name: install dependencies
-        run: python3 -m pip install jsonschema==4.26.0 referencing==0.37.0 websockets==17.4 cryptography==50.0.2 pyyaml==6.0.3
+        run: python3 -m pip install jsonschema==4.26.0 referencing==0.37.0 websockets==17.4 cryptography==50.0.2 pyyaml==6.0.3 hypothesis==6.168.1
 
       - name: validate the schemas and the vectors
         run: python3 schema/validate.py

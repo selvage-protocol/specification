@@ -31,6 +31,7 @@
           ps.referencing
           websockets
           ps.cryptography
+          ps.hypothesis
         ]);
 
         # The one check that is not the validator's or the runner's: the `dry_run` guard reads the
