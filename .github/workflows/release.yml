@@ -122,7 +122,7 @@ jobs:
 
       # Same pins as validate.yml, so a bundle that passes here cannot fail there.
       - name: install dependencies
-        run: python3 -m pip install jsonschema==4.26.0 referencing==0.37.0 websockets==17.4 cryptography==50.0.2
+        run: python3 -m pip install jsonschema==4.26.0 referencing==0.37.0 websockets==17.4 cryptography==50.0.2 hypothesis==6.168.1
 
       # The bundle must hold what CI proves: every step of validate.yml, not a subset of it.
       - name: validate the schemas and the vectors
