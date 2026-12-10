@@ -150,8 +150,6 @@ def key_id(public: bytes) -> bytes:
     return hashlib.sha256(public).digest()[:8]
 
 
-
-
 @dataclass(frozen=True)
 class Key:
     """One fixture keypair. The private half is what a vector seals and signs with."""
@@ -918,5 +916,3 @@ class Reader:
         elif kind == 3 and isinstance(payload, dict):
             self.holds[sender] = [p for p in payload["holds"] if self._kept_path(p)]
         return verdict
-
-

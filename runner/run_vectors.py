@@ -719,7 +719,6 @@ class Server:
     def ws_base(self) -> str:
         return f"ws://{self.host_port}"
 
-
     def stop(self) -> None:
         if self.process is None:
             return
