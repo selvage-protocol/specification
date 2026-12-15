@@ -40,7 +40,7 @@ jobs:
       # reads the workflow files, and the flake gives that check an interpreter of its own with
       # this in it (see `flake.nix`), pinned to the same version.
       - name: install dependencies
-        run: python3 -m pip install jsonschema==4.26.0 referencing==0.37.0 websockets==17.4 cryptography==51.0.1 pyyaml==6.0.4 hypothesis==6.173.3
+        run: python3 -m pip install jsonschema==4.26.0 referencing==0.37.0 websockets==17.4 cryptography==51.0.1 pyyaml==6.0.5 hypothesis==6.173.3
 
       - name: validate the schemas and the vectors
         run: python3 schema/validate.py
